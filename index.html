@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Respawn Timer</title>
+<style>
+  :root { --bg: #1b1d22; --fg: #e9e9ec; --safe-bg: #138a43; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: #111; color: var(--fg);
+    -webkit-user-select: none; user-select: none;
+  }
+  #app {
+    height: 100%; display: flex; flex-direction: column;
+    background: var(--bg); color: var(--fg);
+    transition: background-color 0.25s linear;
+    position: relative;
+  }
+  #display {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    min-height: 0; padding: 2vmin;
+  }
+  #status { font-size: clamp(14px, 7vmin, 64px); font-weight: 800; letter-spacing: 0.12em; opacity: 0.9; }
+  #time {
+    font-size: clamp(60px, 52vmin, 520px); font-weight: 900; line-height: 0.95;
+    font-variant-numeric: tabular-nums;
+  }
+  #bar { width: 80%; height: clamp(8px, 2.5vmin, 22px); background: rgba(0,0,0,0.25); border-radius: 99px; overflow: hidden; }
+  #fill { height: 100%; width: 100%; background: currentColor; opacity: 0.8; }
+
+  #controls { display: flex; gap: 1.5vmin; padding: 0 2vmin 1.5vmin; }
+  #controls2 { display: flex; gap: 6vmin; padding: 4vmin 2vmin 1.5vmin; border-top: 2px solid rgba(0,0,0,0.2); margin-top: 1vmin; }
+  button {
+    flex: 1; font: inherit; font-weight: 800; font-size: clamp(13px, 4.5vmin, 30px);
+    padding: clamp(6px, 2.2vmin, 18px) 0; border-radius: 10px; cursor: pointer;
+    border: 2px solid rgba(0,0,0,0.35); background: rgba(255,255,255,0.88); color: #111;
+  }
+  button:active { transform: translateY(1px); filter: brightness(0.9); }
+  button.big { flex: 1.6; }
+  #start.running { background: #333; color: #fff; }
+  #sync { background: #fff; }
+  button.small { font-size: clamp(11px, 3vmin, 18px); flex: 0.6; }
+  #hints {
+    text-align: center; font-size: clamp(10px, 2.4vmin, 14px); opacity: 0.75; padding: 0 1vmin 1.2vmin;
+  }
+  kbd { font-family: inherit; font-weight: 700; padding: 0 0.35em; border-radius: 4px; background: rgba(0,0,0,0.25); }
+
+  /* Threshold states (whole background floods so it reads in peripheral vision) */
+  .s-idle   { --bg: #2a2d34; --fg: #cfd2d8; }
+  .s-safe   { --bg: var(--safe-bg); --fg: #ffffff; }   /* until the warning window */
+  .s-warm   { /* warning window: background set from JS, gradual yellow → orange → red */ }
+
+  /* Settings */
+  #gear {
+    position: absolute; top: 1.2vmin; right: 1.2vmin; flex: none;
+    width: clamp(28px, 6vmin, 44px); height: clamp(28px, 6vmin, 44px); padding: 0;
+    font-size: clamp(16px, 3.6vmin, 26px); line-height: 1; border-radius: 50%;
+    background: rgba(0,0,0,0.25); color: var(--fg); border: none; opacity: 0.7;
+  }
+  #gear:hover { opacity: 1; }
+  #settings {
+    position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+    background: rgba(0,0,0,0.6); z-index: 10; padding: 12px;
+    -webkit-user-select: text; user-select: text;
+  }
+  #settings.open { display: flex; }
+  #settings .card {
+    background: #1f2228; color: #e9e9ec; border-radius: 14px; padding: 18px 20px;
+    width: min(420px, 100%); max-height: 100%; overflow: auto;
+    box-shadow: 0 10px 40px rgba(0,0,0,0.5); font-size: 14px;
+  }
+  #settings h2 { margin: 0 0 12px; font-size: 18px; }
+  #settings label {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 7px 0; border-bottom: 1px solid rgba(255,255,255,0.07);
+  }
+  #settings label small { display: block; opacity: 0.6; font-size: 12px; }
+  #settings input[type=number] {
+    width: 80px; font: inherit; padding: 5px 7px; border-radius: 6px;
+    border: 1px solid #444; background: #111; color: #fff; text-align: right;
+  }
+  #settings input[type=color] { width: 80px; height: 30px; border: none; background: none; padding: 0; }
+  #settings .row { display: flex; gap: 8px; margin-top: 14px; }
+  #settings .row button { font-size: 14px; padding: 8px 0; border-radius: 8px; }
+  #settings #s-save { background: #138a43; color: #fff; border-color: transparent; }
+  #settings #s-reset { flex: 0.8; background: transparent; color: #e9e9ec; border-color: #555; }
+  #settings .err { color: #ff8a80; font-size: 13px; min-height: 1em; margin-top: 8px; }
+
+  /* Compact mode for tiny windows */
+  @media (max-height: 260px) {
+    #hints { display: none; }
+  }
+</style>
+</head>
+<body>
+<div id="app" class="s-idle">
+  <button id="gear" title="Settings (,)">⚙</button>
+  <div id="display">
+    <div id="status">READY</div>
+    <div id="time">25</div>
+    <div id="bar"><div id="fill"></div></div>
+  </div>
+  <div id="controls">
+    <button id="minus">−1s</button>
+    <button id="plus">+1s</button>
+  </div>
+  <div id="controls2">
+    <button id="start" title="Start / Stop (Space)">START</button>
+    <button id="sync" class="big">SYNC — RESPAWN NOW</button>
+  </div>
+  <div id="hints"></div>
+</div>
+
+<div id="settings">
+  <form class="card" id="s-form">
+    <h2>Settings</h2>
+    <label><span>Respawn cycle<small>Seconds between respawns</small></span>
+      <input type="number" id="s-cycle" min="3" max="600" step="0.25" required></label>
+    <label><span>Warning window<small>Seconds before respawn that the colour turns yellow → red</small></span>
+      <input type="number" id="s-warn" min="0" max="600" step="0.25" required></label>
+    <label><span>"Respawning" label<small>Seconds left when the label switches from GET READY</small></span>
+      <input type="number" id="s-respawning" min="0" max="600" step="1" required></label>
+    <label><span>Nudge step<small>Seconds per −/+ press</small></span>
+      <input type="number" id="s-step" min="0.05" max="60" step="0.05" required></label>
+    <label><span>Fine nudge step<small>Seconds per −/+ press with Shift held</small></span>
+      <input type="number" id="s-fine" min="0.05" max="60" step="0.05" required></label>
+    <label><span>Safe colour<small>Background before the warning window</small></span>
+      <input type="color" id="s-safe"></label>
+    <div class="err" id="s-err"></div>
+    <div class="row">
+      <button type="button" id="s-reset">Reset defaults</button>
+      <button type="button" id="s-cancel">Cancel</button>
+      <button type="submit" id="s-save">Save</button>
+    </div>
+  </form>
+</div>
+
+<script>
+// ---------- Settings (saved in localStorage) ----------
+const DEFAULTS = { cycle: 25, warn: 9, respawning: 2, step: 1, fine: 0.25, safe: '#138a43' };
+const STORE_KEY = 'respawnTimer.settings';
+let S = { ...DEFAULTS };
+try { S = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(STORE_KEY) || '{}') }; } catch (e) {}
+
+let CYCLE, WARM_MS;      // ms, derived from S
+const fmt = n => (Math.round(n * 100) / 100).toString();
+function applySettings() {
+  CYCLE = S.cycle * 1000;
+  WARM_MS = S.warn * 1000;
+  document.documentElement.style.setProperty('--safe-bg', S.safe);
+  const st = fmt(S.step), fi = fmt(S.fine), cy = fmt(S.cycle);
+  document.getElementById('minus').textContent = `−${st}s`;
+  document.getElementById('plus').textContent = `+${st}s`;
+  document.getElementById('minus').title = `Remove ${st}s (← or -). Shift = ${fi}s`;
+  document.getElementById('plus').title = `Add ${st}s (→ or +). Shift = ${fi}s`;
+  document.getElementById('sync').title = `Respawn just happened: restart cycle at ${cy} (Enter / S)`;
+  document.getElementById('hints').innerHTML =
+    `<kbd>Space</kbd> start/stop · <kbd>←</kbd><kbd>→</kbd> ∓${st}s (<kbd>Shift</kbd> = ${fi}s) · <kbd>Enter</kbd> sync · <kbd>,</kbd> settings`;
+}
+const app = document.getElementById('app');
+const elTime = document.getElementById('time');
+const elStatus = document.getElementById('status');
+const elFill = document.getElementById('fill');
+const btnStart = document.getElementById('start');
+
+let running = false;
+let anchor = 0;          // performance.now() at which a cycle "started" (remaining = full cycle)
+let lastShown = null;
+let flashUntil = 0;
+let lastCycleIndex = null;
+
+// ---------- Timing ----------
+// The loop never breaks: everything is derived from one anchor time.
+// Nudging just shifts the anchor, so the cycle keeps rolling.
+function remainingMs(now) {
+  const elapsed = now - anchor;
+  const into = ((elapsed % CYCLE) + CYCLE) % CYCLE;
+  return CYCLE - into;
+}
+function cycleIndex(now) { return Math.floor((now - anchor) / CYCLE); }
+
+function start() {
+  anchor = performance.now();
+  running = true;
+  lastCycleIndex = 0;
+  lastShown = null;
+  btnStart.textContent = 'STOP';
+  btnStart.classList.add('running');
+}
+function stop() {
+  running = false;
+  btnStart.textContent = 'START';
+  btnStart.classList.remove('running');
+  render(performance.now());
+}
+function toggle() { running ? stop() : start(); }
+
+function nudge(ms) {
+  if (!running) return;
+  const now = performance.now();
+  anchor += ms;
+  // Don't let a nudge across the cycle boundary fire a fake "respawn" flash/beep.
+  lastCycleIndex = cycleIndex(now);
+  lastShown = Math.ceil(remainingMs(now) / 1000);
+}
+function sync() {
+  // A respawn just happened on screen: restart the cycle from the top right now.
+  if (!running) { start(); return; }
+  anchor = performance.now();
+  lastCycleIndex = 0;
+  lastShown = null;
+}
+
+// ---------- Render ----------
+// WARM_MS (from settings): last N seconds fade yellow → orange → red
+function applyColor(rem, sec) {
+  if (rem > WARM_MS) {
+    setState('s-safe');
+    app.style.removeProperty('--bg');
+    app.style.removeProperty('--fg');
+    return 'SAFE';
+  }
+  setState('s-warm');
+  const t = WARM_MS > 0 ? rem / WARM_MS : 0; // 1 at window start → 0 at respawn
+  const hue = 50 * t;                   // 50 yellow, ~28 orange, 0 red
+  const light = 50 - 3 * (1 - t);       // slightly deeper as it reddens
+  app.style.setProperty('--bg', `hsl(${hue.toFixed(1)}, 95%, ${light.toFixed(1)}%)`);
+  app.style.setProperty('--fg', hue > 16 ? '#1a1a1a' : '#ffffff');
+  return sec <= S.respawning ? 'RESPAWNING' : 'GET READY';
+}
+function setState(cls) {
+  if (!app.classList.contains(cls)) {
+    app.className = cls;
+  }
+}
+
+function render(now) {
+  if (!running) {
+    setState('s-idle');
+    app.style.removeProperty('--bg');
+    app.style.removeProperty('--fg');
+    elTime.textContent = fmt(S.cycle);
+    elStatus.textContent = 'READY';
+    elFill.style.width = '100%';
+    return;
+  }
+  const rem = remainingMs(now);
+  const sec = Math.max(1, Math.ceil(rem / 1000));
+  const ci = cycleIndex(now);
+
+  // Wrapped into a new cycle → respawn happened
+  if (lastCycleIndex !== null && ci > lastCycleIndex) {
+    flashUntil = now + 1000;
+  }
+  lastCycleIndex = ci;
+
+  lastShown = sec;
+
+  elTime.textContent = sec;
+  elFill.style.width = (rem / CYCLE * 100).toFixed(2) + '%';
+
+  const label = applyColor(rem, sec);
+  elStatus.textContent = now < flashUntil ? 'RESPAWNED' : label;
+}
+
+// rAF for smoothness, plus an interval so it keeps ticking when the window isn't focused
+function loop() { render(performance.now()); requestAnimationFrame(loop); }
+requestAnimationFrame(loop);
+setInterval(() => render(performance.now()), 100);
+
+// ---------- Controls ----------
+btnStart.onclick = toggle;
+const stepMs = e => (e.shiftKey ? S.fine : S.step) * 1000;
+document.getElementById('minus').onclick = e => nudge(-stepMs(e));
+document.getElementById('plus').onclick  = e => nudge( stepMs(e));
+document.getElementById('sync').onclick = sync;
+
+function onKey(e) {
+  if (settingsOpen()) { if (e.key === 'Escape') closeSettings(); return; }
+  if (e.repeat && (e.code === 'Space' || e.code === 'Enter')) return;
+  const step = stepMs(e);
+  switch (e.key) {
+    case ' ': toggle(); break;
+    case 'ArrowLeft': case '-': case '_': nudge(-step); break;
+    case 'ArrowRight': case '+': case '=': nudge(step); break;
+    case 'Enter': case 's': case 'S': sync(); break;
+    case ',': openSettings(); break;
+    default: return;
+  }
+  e.preventDefault();
+}
+document.addEventListener('keydown', onKey);
+// Stop buttons from keeping focus (so Space doesn't double-trigger a focused button)
+document.querySelectorAll('button').forEach(b => b.addEventListener('mouseup', () => b.blur()));
+
+// ---------- Settings panel ----------
+const panel = document.getElementById('settings');
+const field = id => document.getElementById('s-' + id);
+const settingsOpen = () => panel.classList.contains('open');
+function fillForm(v) {
+  field('cycle').value = v.cycle; field('warn').value = v.warn; field('respawning').value = v.respawning;
+  field('step').value = v.step; field('fine').value = v.fine; field('safe').value = v.safe;
+  field('err').textContent = '';
+}
+function openSettings() { fillForm(S); panel.classList.add('open'); field('cycle').focus(); }
+function closeSettings() { panel.classList.remove('open'); }
+
+document.getElementById('gear').onclick = openSettings;
+field('cancel').onclick = closeSettings;
+field('reset').onclick = () => fillForm(DEFAULTS);
+panel.addEventListener('mousedown', e => { if (e.target === panel) closeSettings(); });
+field('form').addEventListener('submit', e => {
+  e.preventDefault();
+  const v = {
+    cycle: +field('cycle').value, warn: +field('warn').value, respawning: +field('respawning').value,
+    step: +field('step').value, fine: +field('fine').value, safe: field('safe').value,
+  };
+  if (v.warn > v.cycle) { field('err').textContent = 'Warning window can\'t be longer than the cycle.'; return; }
+  if (v.respawning > v.warn) { field('err').textContent = '"Respawning" label time can\'t be longer than the warning window.'; return; }
+
+  // Keep a running countdown where it is (capped at the new cycle length) instead of jumping.
+  const now = performance.now();
+  const rem = running ? Math.min(remainingMs(now), v.cycle * 1000) : 0;
+  S = v;
+  applySettings();
+  if (running) {
+    anchor = now - (CYCLE - rem);
+    lastCycleIndex = cycleIndex(now);
+  }
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (err) {}
+  closeSettings();
+});
+
+applySettings();
+
+</script>
+</body>
+</html>
